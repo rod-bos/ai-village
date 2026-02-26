@@ -1,32 +1,5 @@
 import Phaser from 'phaser';
-
-interface NpcData {
-  id: string;
-  name: string;
-  sprite: string;
-  x: number;
-  y: number;
-  direction: string;
-}
-
-const NPCS: NpcData[] = [
-  {
-    id: 'npc1',
-    name: 'Marcus',
-    sprite: 'red-man',
-    x: 32 * 16,    
-    y: 20 * 16,
-    direction: 'down',
-  },
-  {
-    id: 'npc2',
-    name: 'Elena',
-    sprite: 'red-woman',
-    x: 27 * 16,    // near green house (bottom left)
-    y: 8 * 16,
-    direction: 'down',
-  },
-];
+import type { NpcSummary } from '../../api';
 
 export class GameScene extends Phaser.Scene {
   private player!: Phaser.Physics.Arcade.Sprite;
@@ -41,6 +14,7 @@ export class GameScene extends Phaser.Scene {
     E: Phaser.Input.Keyboard.Key;
   };
   private lastDirection: string = 'walk-down';
+  private dialogueOpen: boolean = false;
   private readonly SPEED = 100;
   private readonly INTERACT_DISTANCE = 32;
 
@@ -48,7 +22,7 @@ export class GameScene extends Phaser.Scene {
     super({ key: 'GameScene' });
   }
 
-  create() {
+  create(data: { npcs: NpcSummary[] }) {
     const map = this.make.tilemap({ key: 'village' });
     const tileset = map.addTilesetImage('ai-village', 'ai-village')!;
 
@@ -68,9 +42,9 @@ export class GameScene extends Phaser.Scene {
     if (layer2) layer2.setCollisionByExclusion([-1, 0]);
     if (layer1) layer1.setCollisionByExclusion([-1, 0]);
 
-    // Player - spawns near the blue house (bottom right area)
+    // Player
     this.player = this.physics.add.sprite(
-      6 * 16,    
+      6 * 16,
       21 * 16,
       'player',
       0,
@@ -80,8 +54,8 @@ export class GameScene extends Phaser.Scene {
     this.player.setOffset(10, 18);
     this.player.setCollideWorldBounds(true);
 
-    // NPCs
-    this.createNpcs();
+    // NPCs from backend
+    this.createNpcs(data.npcs);
 
     // Colliders
     this.physics.add.collider(this.player, wallsLayer);
@@ -90,7 +64,6 @@ export class GameScene extends Phaser.Scene {
     if (layer2) this.physics.add.collider(this.player, layer2);
     if (layer1) this.physics.add.collider(this.player, layer1);
 
-    // Player collides with NPCs
     this.npcs.forEach((npc) => {
       this.physics.add.collider(this.player, npc);
     });
@@ -105,7 +78,7 @@ export class GameScene extends Phaser.Scene {
     if (layer2) layer2.setDepth(6);
     if (layer1) layer1.setDepth(7);
 
-    // Interact text - render at larger size then scale down for crispness
+    // Interact text
     this.interactText = this.add.text(0, 0, 'Press E', {
       fontSize: '16px',
       color: '#ffffff',
@@ -138,10 +111,19 @@ export class GameScene extends Phaser.Scene {
       D: this.input.keyboard!.addKey('D'),
       E: this.input.keyboard!.addKey('E'),
     };
+
+    // Listen for dialogue close
+    this.events.on('dialogueClosed', () => {
+      this.dialogueOpen = false;
+      // Re-enable game input after a small delay to avoid E key bleeding through
+      this.time.delayedCall(100, () => {
+        this.input.keyboard!.enabled = true;
+      });
+    });
   }
 
-  private createNpcs() {
-    NPCS.forEach((npcData) => {
+  private createNpcs(npcList: NpcSummary[]) {
+    npcList.forEach((npcData) => {
       const npc = this.physics.add.sprite(
         npcData.x,
         npcData.y,
@@ -156,7 +138,6 @@ export class GameScene extends Phaser.Scene {
       npc.setData('id', npcData.id);
       npc.setData('name', npcData.name);
 
-      // Idle frame based on facing direction
       const idleFrames: Record<string, number> = {
         down: 0,
         right: 4,
@@ -210,7 +191,31 @@ export class GameScene extends Phaser.Scene {
     return closest;
   }
 
+  private openDialogue(npcId: string, npcName: string) {
+    this.dialogueOpen = true;
+
+    // Stop player movement
+    this.player.setVelocity(0);
+    this.player.anims.stop();
+    const idleFrame: Record<string, number> = {
+      'walk-down': 0,
+      'walk-right': 4,
+      'walk-up': 8,
+      'walk-left': 12,
+    };
+    this.player.setFrame(idleFrame[this.lastDirection]);
+
+    // Launch dialogue scene in parallel
+    this.scene.launch('DialogueScene', { npcId, npcName });
+  }
+
   update() {
+    // If dialogue is open, freeze the player
+    if (this.dialogueOpen) {
+      this.player.setVelocity(0);
+      return;
+    }
+
     const { W, A, S, D, E } = this.keys;
     this.player.setVelocity(0);
 
@@ -269,14 +274,14 @@ export class GameScene extends Phaser.Scene {
         this.nearbyNpc.y - 20,
       );
 
-      // Press E to interact
       if (Phaser.Input.Keyboard.JustDown(E)) {
         const npcName = this.nearbyNpc.getData('name');
         const npcId = this.nearbyNpc.getData('id');
-        console.log(`Interacting with ${npcName} (${npcId})`);
-        // Dialogue will be added in Phase 4
+        console.log(`Opening dialogue with ${npcName} (${npcId})`);
+        this.openDialogue(npcId, npcName);
       }
-      // Depth sorting: player and NPCs depth vary by who is lower on the screen
+
+      // Y-sort depth
       [this.player, ...this.npcs].forEach((sprite) => {
         sprite.setDepth(2 + sprite.y / 1000);
       });

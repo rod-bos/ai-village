@@ -1,0 +1,56 @@
+# --- Dependencies ---
+node_modules/
+jspm_packages/
+package-lock.json
+yarn.lock
+
+# --- Build Outputs ---
+# Phaser/Vite/Webpack build folders
+dist/
+build/
+out/
+bin/
+# If using Parcel
+.cache/
+.parcel-cache/
+
+# --- TypeScript & Scripts ---
+# Compiled JavaScript files (if transpiling separately)
+*.tsbuildinfo
+lib-cov/
+coverage/
+.nyc_output/
+
+# --- React / Vite / Frontend ---
+.eslintcache
+.stylelintcache
+# Vite-specific
+.vite/
+
+# --- Environment & Secrets ---
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+*.pem
+
+# --- Logs ---
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+logs
+*.log
+
+# --- IDE & OS ---
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.swp
+.DS_Store
+Thumbs.db

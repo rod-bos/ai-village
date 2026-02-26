@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { fetchNpcs } from '../../api';
 
 export class BootScene extends Phaser.Scene {
   constructor() {
@@ -25,7 +26,14 @@ export class BootScene extends Phaser.Scene {
     });
   }
 
-  create() {
-    this.scene.start('GameScene');
+  async create() {
+    try {
+      const npcs = await fetchNpcs();
+      this.scene.start('GameScene', { npcs });
+    } catch (err) {
+      console.error('Failed to load NPC data from backend:', err);
+      // Start with empty NPCs if backend is down
+      this.scene.start('GameScene', { npcs: [] });
+    }
   }
 }

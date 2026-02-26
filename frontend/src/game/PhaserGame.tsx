@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import Phaser from 'phaser';
 import { BootScene } from './scenes/BootScene';
 import { GameScene } from './scenes/GameScene';
+import { DialogueScene } from './scenes/DialogueScene';
 
 interface PhaserGameProps {
   onBackToMenu: () => void;
@@ -19,7 +20,7 @@ function PhaserGame({ onBackToMenu }: PhaserGameProps) {
       width: 800,
       height: 600,
       parent: containerRef.current!,
-      scene: [BootScene, GameScene],
+      scene: [BootScene, GameScene, DialogueScene],
       pixelArt: true,
       physics: {
         default: 'arcade',
@@ -60,7 +61,7 @@ function PhaserGame({ onBackToMenu }: PhaserGameProps) {
           fontFamily: 'monospace',
         }}
       >
-        ← Voltar ao Menu
+        ← Back to Menu
       </button>
     </div>
   );
