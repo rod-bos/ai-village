@@ -3,6 +3,7 @@ import Phaser from 'phaser';
 import { BootScene } from './scenes/BootScene';
 import { GameScene } from './scenes/GameScene';
 import { DialogueScene } from './scenes/DialogueScene';
+import { BioScene } from './scenes/BioScene';
 
 interface PhaserGameProps {
   onBackToMenu: () => void;
@@ -20,7 +21,7 @@ function PhaserGame({ onBackToMenu }: PhaserGameProps) {
       width: 800,
       height: 600,
       parent: containerRef.current!,
-      scene: [BootScene, GameScene, DialogueScene],
+      scene: [BootScene, GameScene, DialogueScene, BioScene],
       pixelArt: true,
       physics: {
         default: 'arcade',

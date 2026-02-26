@@ -6,12 +6,15 @@ export class GameScene extends Phaser.Scene {
   private npcs: Phaser.Physics.Arcade.Sprite[] = [];
   private nearbyNpc: Phaser.Physics.Arcade.Sprite | null = null;
   private interactText!: Phaser.GameObjects.Text;
+  private notificationText!: Phaser.GameObjects.Text;
+  private notificationTimer: Phaser.Time.TimerEvent | null = null;
   private keys!: {
     W: Phaser.Input.Keyboard.Key;
     A: Phaser.Input.Keyboard.Key;
     S: Phaser.Input.Keyboard.Key;
     D: Phaser.Input.Keyboard.Key;
     E: Phaser.Input.Keyboard.Key;
+    Q: Phaser.Input.Keyboard.Key;
   };
   private lastDirection: string = 'walk-down';
   private dialogueOpen: boolean = false;
@@ -43,13 +46,7 @@ export class GameScene extends Phaser.Scene {
     if (layer1) layer1.setCollisionByExclusion([-1, 0]);
 
     // Player
-    this.player = this.physics.add.sprite(
-      6 * 16,
-      21 * 16,
-      'player',
-      0,
-    );
-
+    this.player = this.physics.add.sprite(6 * 16, 21 * 16, 'player', 0);
     this.player.setSize(12, 12);
     this.player.setOffset(10, 18);
     this.player.setCollideWorldBounds(true);
@@ -79,7 +76,7 @@ export class GameScene extends Phaser.Scene {
     if (layer1) layer1.setDepth(7);
 
     // Interact text
-    this.interactText = this.add.text(0, 0, 'Press E', {
+    this.interactText = this.add.text(0, 0, 'E: Talk  Q: Bio', {
       fontSize: '16px',
       color: '#ffffff',
       backgroundColor: '#000000aa',
@@ -91,6 +88,21 @@ export class GameScene extends Phaser.Scene {
     this.interactText.setScale(0.5);
     this.interactText.setDepth(10);
     this.interactText.setVisible(false);
+
+    // Notification text (fixed to camera)
+    this.notificationText = this.add.text(400, 30, '', {
+      fontSize: '14px',
+      color: '#ffcc00',
+      backgroundColor: '#000000cc',
+      padding: { x: 8, y: 4 },
+      fontFamily: 'monospace',
+      resolution: 2,
+    });
+    this.notificationText.setOrigin(0.5, 0);
+    this.notificationText.setScale(0.5);
+    this.notificationText.setDepth(50);
+    this.notificationText.setScrollFactor(0);
+    this.notificationText.setVisible(false);
 
     // Camera
     this.cameras.main.setZoom(2);
@@ -110,15 +122,20 @@ export class GameScene extends Phaser.Scene {
       S: this.input.keyboard!.addKey('S'),
       D: this.input.keyboard!.addKey('D'),
       E: this.input.keyboard!.addKey('E'),
+      Q: this.input.keyboard!.addKey('Q'),
     };
 
     // Listen for dialogue close
     this.events.on('dialogueClosed', () => {
       this.dialogueOpen = false;
-      // Re-enable game input after a small delay to avoid E key bleeding through
       this.time.delayedCall(100, () => {
         this.input.keyboard!.enabled = true;
       });
+    });
+
+    // Listen for bio update notifications from DialogueScene
+    this.events.on('bioUpdated', (npcName: string) => {
+      this.showNotification(`📝 ${npcName}'s story has evolved...`);
     });
   }
 
@@ -147,6 +164,27 @@ export class GameScene extends Phaser.Scene {
       npc.setFrame(idleFrames[npcData.direction] || 0);
 
       this.npcs.push(npc);
+    });
+  }
+
+  private showNotification(message: string) {
+    if (this.notificationTimer) {
+      this.notificationTimer.remove();
+    }
+
+    this.notificationText.setText(message);
+    this.notificationText.setVisible(true);
+    this.notificationText.setAlpha(1);
+
+    this.notificationTimer = this.time.delayedCall(3000, () => {
+      this.tweens.add({
+        targets: this.notificationText,
+        alpha: 0,
+        duration: 1000,
+        onComplete: () => {
+          this.notificationText.setVisible(false);
+        },
+      });
     });
   }
 
@@ -194,7 +232,6 @@ export class GameScene extends Phaser.Scene {
   private openDialogue(npcId: string, npcName: string) {
     this.dialogueOpen = true;
 
-    // Stop player movement
     this.player.setVelocity(0);
     this.player.anims.stop();
     const idleFrame: Record<string, number> = {
@@ -205,18 +242,32 @@ export class GameScene extends Phaser.Scene {
     };
     this.player.setFrame(idleFrame[this.lastDirection]);
 
-    // Launch dialogue scene in parallel
     this.scene.launch('DialogueScene', { npcId, npcName });
   }
 
+  private openBio(npcId: string, npcName: string) {
+    this.dialogueOpen = true;
+
+    this.player.setVelocity(0);
+    this.player.anims.stop();
+    const idleFrame: Record<string, number> = {
+      'walk-down': 0,
+      'walk-right': 4,
+      'walk-up': 8,
+      'walk-left': 12,
+    };
+    this.player.setFrame(idleFrame[this.lastDirection]);
+
+    this.scene.launch('BioScene', { npcId, npcName });
+  }
+
   update() {
-    // If dialogue is open, freeze the player
     if (this.dialogueOpen) {
       this.player.setVelocity(0);
       return;
     }
 
-    const { W, A, S, D, E } = this.keys;
+    const { W, A, S, D, E, Q } = this.keys;
     this.player.setVelocity(0);
 
     let moving = false;
@@ -279,6 +330,13 @@ export class GameScene extends Phaser.Scene {
         const npcId = this.nearbyNpc.getData('id');
         console.log(`Opening dialogue with ${npcName} (${npcId})`);
         this.openDialogue(npcId, npcName);
+      }
+
+      if (Phaser.Input.Keyboard.JustDown(Q)) {
+        const npcName = this.nearbyNpc.getData('name');
+        const npcId = this.nearbyNpc.getData('id');
+        console.log(`Opening bio for ${npcName} (${npcId})`);
+        this.openBio(npcId, npcName);
       }
 
       // Y-sort depth

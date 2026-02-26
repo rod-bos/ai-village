@@ -309,6 +309,11 @@ export class DialogueScene extends Phaser.Scene {
 
       // Add the real response
       this.addMessage(this.npcName, data.response || '...', false);
+
+      // Check if bio was updated — notify GameScene
+      if (data.bioUpdated) {
+        this.scene.get('GameScene').events.emit('bioUpdated', this.npcName);
+      }
     } catch (err) {
       console.error('Interaction failed:', err);
       this.messages.pop();

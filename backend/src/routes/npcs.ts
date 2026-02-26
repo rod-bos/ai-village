@@ -58,13 +58,10 @@ router.post('/:id/interact', async (req, res) => {
     timestamp: new Date().toISOString(),
   };
 
-  // Store player message
   gameStore.addMessage(npc.id, playerMessage);
 
-  // Get conversation history
   const history = gameStore.getConversation(npc.id);
 
-  // Generate NPC response via AI provider
   const provider = getAIProvider();
   let responseText: string;
 
@@ -86,30 +83,28 @@ router.post('/:id/interact', async (req, res) => {
     timestamp: new Date().toISOString(),
   };
 
-  // Store NPC response
   gameStore.addMessage(npc.id, npcMessage);
 
-  // Check if it's time for a bio update (async, don't block response)
   const totalMessages = gameStore.getConversation(npc.id).length;
+  let bioUpdated = false;
+
   if (totalMessages > 0 && totalMessages % BIO_UPDATE_INTERVAL === 0) {
-    triggerBioUpdate(npc.id);
+    bioUpdated = await triggerBioUpdate(npc.id);
   }
 
   res.json({
     response: responseText,
     npcId: npc.id,
     npcName: npc.name,
+    bioUpdated,
+    messageCount: totalMessages,
   });
 });
 
-/**
- * Triggers a biography update in the background.
- * Does not block the response to the player.
- */
-async function triggerBioUpdate(npcId: string) {
+async function triggerBioUpdate(npcId: string): Promise<boolean> {
   try {
     const npc = gameStore.getNpcById(npcId);
-    if (!npc) return;
+    if (!npc) return false;
 
     const history = gameStore.getConversation(npcId);
     const recentMessages = history.slice(-BIO_UPDATE_INTERVAL * 2);
@@ -125,11 +120,14 @@ async function triggerBioUpdate(npcId: string) {
       console.log(`✅ Bio updated for ${npc.name}`);
       console.log(`   OLD: ${oldBio.substring(0, 80)}...`);
       console.log(`   NEW: ${update.newBio.substring(0, 80)}...`);
+      return true;
     } else {
       console.log(`⏭️  No bio update needed for ${npc.name}`);
+      return false;
     }
   } catch (err) {
     console.error(`Bio update failed for ${npcId}:`, err);
+    return false;
   }
 }
 
