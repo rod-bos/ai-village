@@ -85,10 +85,10 @@ router.post('/:id/interact', async (req, res) => {
 
   gameStore.addMessage(npc.id, npcMessage);
 
-  const totalMessages = gameStore.getConversation(npc.id).length;
-  let bioUpdated = false;
+  const playerMessages = gameStore.getConversation(npc.id)
+    .filter(m => m.senderId === 'player').length;  let bioUpdated = false;
 
-  if (totalMessages > 0 && totalMessages % BIO_UPDATE_INTERVAL === 0) {
+  if (playerMessages > 0 && playerMessages % BIO_UPDATE_INTERVAL === 0) {
     bioUpdated = await triggerBioUpdate(npc.id);
   }
 
@@ -97,7 +97,7 @@ router.post('/:id/interact', async (req, res) => {
     npcId: npc.id,
     npcName: npc.name,
     bioUpdated,
-    messageCount: totalMessages,
+    messageCount: playerMessages,
   });
 });
 
