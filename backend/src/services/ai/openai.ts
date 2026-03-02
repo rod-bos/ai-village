@@ -1,6 +1,12 @@
 import OpenAI from 'openai';
 import { AIProvider, DialogueContext, BiographyUpdateContext, BiographyUpdate } from './provider';
-import { Message } from '../../types';
+import {
+  GenericMessage,
+  buildDialogueSystemPrompt,
+  buildDialogueMessages,
+  BIO_UPDATE_SYSTEM_PROMPT,
+  buildBioUpdateUserPrompt,
+} from './prompts';
 
 export class OpenAIProvider implements AIProvider {
   private client: OpenAI;
@@ -8,9 +14,7 @@ export class OpenAIProvider implements AIProvider {
   private maxRetries: number;
 
   constructor() {
-    this.client = new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
-    });
+    this.client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
     this.model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
     this.maxRetries = parseInt(process.env.OPENAI_MAX_RETRIES || '3', 10);
     console.log(`   Model: ${this.model} | Max retries: ${this.maxRetries}`);
@@ -18,54 +22,24 @@ export class OpenAIProvider implements AIProvider {
 
   async generateDialogue(context: DialogueContext): Promise<string> {
     const { npc, playerMessage, conversationHistory } = context;
-
-    const systemPrompt = this.buildDialogueSystemPrompt(npc);
-    const messages = this.buildMessageHistory(conversationHistory, playerMessage);
-
-    const response = await this.callWithRetry(systemPrompt, messages, 200);
+    const systemPrompt = buildDialogueSystemPrompt(npc);
+    const genericMessages = buildDialogueMessages(conversationHistory, playerMessage);
+    const openaiMessages = this.toOpenAIMessages(systemPrompt, genericMessages);
+    const response = await this.callWithRetry(openaiMessages, 200);
     return response || '*says nothing*';
   }
 
   async updateBiography(context: BiographyUpdateContext): Promise<BiographyUpdate | null> {
     const { npc, recentMessages } = context;
-
-    const systemPrompt = `You are a biography writer for NPCs in an RPG village game.
-
-You will be given an NPC's current biography and their recent conversation with a player character. Your job is to write an UPDATED biography that incorporates new information learned during the conversation.
-
-Rules:
-- Keep the biography in third person
-- Maintain the NPC's existing backstory — don't contradict it
-- ADD new details based on what happened in conversation (opinions formed about the player, new feelings, things they revealed about themselves)
-- Keep it between 3-6 sentences
-- Write it as a living document — the NPC is evolving
-- If nothing meaningful happened in the conversation, respond with exactly: NO_UPDATE`;
-
-    const conversationSummary = recentMessages
-      .map((msg) => `${msg.senderName}: ${msg.text}`)
-      .join('\n');
-
-    const userPrompt = `Current biography of ${npc.name}:
-"${npc.bio.text}"
-
-Personality traits: ${npc.personality.join(', ')}
-
-Recent conversation:
-${conversationSummary}
-
-Write the updated biography (or NO_UPDATE if nothing meaningful changed):`;
+    const userPrompt = buildBioUpdateUserPrompt(npc, recentMessages);
 
     try {
-      const result = await this.callWithRetry(
-        systemPrompt,
-        [{ role: 'user' as const, content: userPrompt }],
-        300,
-      );
-
-      if (!result || result.trim() === 'NO_UPDATE') {
-        return null;
-      }
-
+      const messages: OpenAI.ChatCompletionMessageParam[] = [
+        { role: 'system', content: BIO_UPDATE_SYSTEM_PROMPT },
+        { role: 'user', content: userPrompt },
+      ];
+      const result = await this.callWithRetry(messages, 300);
+      if (!result || result.trim() === 'NO_UPDATE') return null;
       return { newBio: result.trim() };
     } catch (err) {
       console.error('OpenAI bio update error:', err);
@@ -73,13 +47,34 @@ Write the updated biography (or NO_UPDATE if nothing meaningful changed):`;
     }
   }
 
-  private async callWithRetry(
+  /**
+   * Convert generic messages to OpenAI format.
+   * OpenAI accepts system + user/assistant in sequence (no merging needed).
+   */
+  private toOpenAIMessages(
     systemPrompt: string,
+    messages: GenericMessage[],
+  ): OpenAI.ChatCompletionMessageParam[] {
+    const result: OpenAI.ChatCompletionMessageParam[] = [
+      { role: 'system', content: systemPrompt },
+    ];
+
+    messages.forEach((msg) => {
+      if (msg.role === 'system') return;
+      result.push({
+        role: msg.role as 'user' | 'assistant',
+        content: msg.content,
+      });
+    });
+
+    return result;
+  }
+
+  private async callWithRetry(
     messages: OpenAI.ChatCompletionMessageParam[],
     maxTokens: number,
   ): Promise<string> {
     let lastError: unknown;
-
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       try {
         if (attempt > 0) {
@@ -89,77 +84,24 @@ Write the updated biography (or NO_UPDATE if nothing meaningful changed):`;
           console.log(`   ⏳ Retry ${attempt}/${this.maxRetries} in ${Math.round(totalDelay)}ms...`);
           await new Promise((resolve) => setTimeout(resolve, totalDelay));
         }
-
         const response = await this.client.chat.completions.create({
           model: this.model,
           max_tokens: maxTokens,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...messages,
-          ],
+          messages,
         });
-
-        if (attempt > 0) {
-          console.log(`   ✅ Succeeded on retry ${attempt}`);
-        }
-
+        if (attempt > 0) console.log(`   ✅ Succeeded on retry ${attempt}`);
         return response.choices[0]?.message?.content?.trim() || '';
       } catch (err: any) {
         lastError = err;
-
         const status = err?.status;
         const isRetryable = status === 429 || status === 500 || status === 503;
-
         if (!isRetryable || attempt === this.maxRetries) {
           console.error(`   ❌ OpenAI API failed (status ${status}), no more retries`);
           throw err;
         }
-
         console.warn(`   ⚠️ OpenAI API returned ${status} (attempt ${attempt + 1}/${this.maxRetries + 1})`);
       }
     }
-
     throw lastError;
-  }
-
-  private buildDialogueSystemPrompt(npc: { name: string; bio: { text: string }; personality: string[] }): string {
-    return `You are ${npc.name}, an NPC in a small RPG village. You are talking to a player who has approached you.
-
-YOUR BIOGRAPHY:
-${npc.bio.text}
-
-YOUR PERSONALITY TRAITS: ${npc.personality.join(', ')}
-
-RULES:
-- Stay completely in character as ${npc.name}
-- Respond in 1-3 sentences. This is RPG dialogue, not an essay.
-- Use your personality traits to color HOW you speak
-- You can use *asterisks for actions* occasionally
-- Reference your biography naturally — don't dump your whole backstory at once
-- React to what the player says. Be conversational.
-- You live in this village. You know the other villagers.
-- If the player is rude, react according to your personality
-- Never break character. Never mention being an AI.
-- Don't repeat yourself across messages. Keep it fresh.`;
-  }
-
-  private buildMessageHistory(
-    history: Message[],
-    currentMessage: string,
-  ): OpenAI.ChatCompletionMessageParam[] {
-    const messages: OpenAI.ChatCompletionMessageParam[] = [];
-
-    const recent = history.slice(-20);
-
-    recent.forEach((msg) => {
-      messages.push({
-        role: msg.senderId === 'player' ? 'user' : 'assistant',
-        content: msg.text,
-      });
-    });
-
-    messages.push({ role: 'user', content: currentMessage });
-
-    return messages;
   }
 }
