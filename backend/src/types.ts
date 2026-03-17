@@ -13,11 +13,19 @@ export type PersonalityTrait =
   | 'cheerful'
   | 'melancholic';
 
+export interface NpcRelationship {
+  targetId: string;       // 'player', 'npc1', 'npc2', etc.
+  name: string;           // 'Player', 'Elena', 'Marcus'
+  description: string;    // What this NPC knows/thinks about the target
+  trust: number;          // -10 to 10
+}
+
 export interface Character {
   id: string;
   name: string;
   bio: Biography;
   personality: PersonalityTrait[];
+  relationships: NpcRelationship[];
   sprite: string;
   x: number;
   y: number;
@@ -25,8 +33,8 @@ export interface Character {
 }
 
 export interface Message {
-  senderId: string;    // 'player' or npc id like 'npc1', 'npc2'
-  senderName: string;  // 'Player', 'Marcus', 'Elena'
+  senderId: string;
+  senderName: string;
   text: string;
   timestamp: string;
 }

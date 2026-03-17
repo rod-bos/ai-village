@@ -86,10 +86,14 @@ router.post('/:id/interact', async (req, res) => {
   gameStore.addMessage(npc.id, npcMessage);
 
   const playerMessages = gameStore.getConversation(npc.id)
-    .filter(m => m.senderId === 'player').length;  let bioUpdated = false;
+    .filter((m) => m.senderId === 'player').length;
+  let bioUpdated = false;
+  let relationshipUpdated = false;
 
   if (playerMessages > 0 && playerMessages % BIO_UPDATE_INTERVAL === 0) {
-    bioUpdated = await triggerBioUpdate(npc.id);
+    const results = await triggerEvolutionUpdates(npc.id);
+    bioUpdated = results.bioUpdated;
+    relationshipUpdated = results.relationshipUpdated;
   }
 
   res.json({
@@ -97,38 +101,66 @@ router.post('/:id/interact', async (req, res) => {
     npcId: npc.id,
     npcName: npc.name,
     bioUpdated,
+    relationshipUpdated,
     messageCount: playerMessages,
   });
 });
 
-async function triggerBioUpdate(npcId: string): Promise<boolean> {
+async function triggerEvolutionUpdates(
+  npcId: string,
+): Promise<{ bioUpdated: boolean; relationshipUpdated: boolean }> {
+  const result = { bioUpdated: false, relationshipUpdated: false };
+
   try {
     const npc = gameStore.getNpcById(npcId);
-    if (!npc) return false;
+    if (!npc) return result;
 
     const history = gameStore.getConversation(npcId);
     const recentMessages = history.slice(-BIO_UPDATE_INTERVAL * 2);
-
-    console.log(`📝 Triggering bio update for ${npc.name} (${history.length} total messages)...`);
-
     const provider = getAIProvider();
-    const update = await provider.updateBiography({ npc, recentMessages });
 
-    if (update) {
+    // Bio update
+    console.log(`📝 Triggering bio update for ${npc.name} (${history.length} total messages)...`);
+    const bioUpdate = await provider.updateBiography({ npc, recentMessages });
+
+    if (bioUpdate) {
       const oldBio = npc.bio.text;
-      gameStore.updateBio(npcId, update.newBio);
+      gameStore.updateBio(npcId, bioUpdate.newBio);
       console.log(`✅ Bio updated for ${npc.name}`);
       console.log(`   OLD: ${oldBio.substring(0, 80)}...`);
-      console.log(`   NEW: ${update.newBio.substring(0, 80)}...`);
-      return true;
+      console.log(`   NEW: ${bioUpdate.newBio.substring(0, 80)}...`);
+      result.bioUpdated = true;
     } else {
       console.log(`⏭️  No bio update needed for ${npc.name}`);
-      return false;
+    }
+
+    // Relationship update with player
+    const playerRelationship = gameStore.getRelationship(npcId, 'player');
+    if (playerRelationship) {
+      console.log(`💛 Triggering relationship update for ${npc.name} → Player...`);
+      const relUpdate = await provider.updateRelationship({
+        npc,
+        currentRelationship: playerRelationship,
+        recentMessages,
+      });
+
+      if (relUpdate) {
+        const oldTrust = playerRelationship.trust;
+        gameStore.updateRelationship(npcId, 'player', relUpdate.description, relUpdate.trustChange);
+        const newTrust = Math.max(-10, Math.min(10, oldTrust + relUpdate.trustChange));
+        console.log(`✅ Relationship updated for ${npc.name} → Player`);
+        console.log(`   Trust: ${oldTrust} → ${newTrust} (${relUpdate.trustChange >= 0 ? '+' : ''}${relUpdate.trustChange})`);
+        console.log(`   ${relUpdate.description.substring(0, 80)}...`);
+        result.relationshipUpdated = true;
+      } else {
+        console.log(`⏭️  No relationship change for ${npc.name} → Player`);
+      }
     }
   } catch (err) {
-    console.error(`Bio update failed for ${npcId}:`, err);
-    return false;
+    console.error(`Evolution updates failed for ${npcId}:`, err);
   }
+
+  return result;
 }
 
 export default router;

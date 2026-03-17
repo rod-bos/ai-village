@@ -67,8 +67,9 @@ A top-down 16-bit RPG (think Final Fantasy 6 / early Zelda):
 │   └── Placeholder (no API, template responses)   │
 │                                                  │
 │   Data Persistence                               │
-│   ├── npcs.json          (NPC state + bios)      │
-│   └── conversations.json (message history)       │
+│   ├── data-seed/default-npcs.json  (defaults)    │
+│   ├── data/npcs.json     (live NPC state + bios) │
+│   └── data/conversations.json (message history)  │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -77,7 +78,7 @@ A top-down 16-bit RPG (think Final Fantasy 6 / early Zelda):
 - **Phaser 3** handles all in-game rendering — map, sprites, dialogue boxes, camera. It's battle-tested for 2D games and runs in the browser.
 - **React** wraps Phaser and handles non-game UI (menus, future character creation). Communication happens through Phaser scene events.
 - **Node/Express** backend keeps the AI integration server-side. API keys never touch the browser. Swapping AI providers is a config change, not a refactor.
-- **JSON file storage** keeps things simple — no database setup, easy to inspect/reset data. This is a prototype, not a production system.
+- **JSON file storage** keeps things simple — no database setup, easy to inspect/reset data. This is a prototype, not a production system. `data-seed/default-npcs.json` holds the canonical starting state for all NPCs (bios, traits, relationships). On first run, `data/npcs.json` is seeded from it. If the runtime data is deleted or corrupted, the store falls back to the seed. The `data/` folder is gitignored so live NPC evolution never pollutes the repo.
 
 ---
 
@@ -89,6 +90,7 @@ The core design principle: **the game doesn't know or care which AI is generatin
 interface AIProvider {
   generateDialogue(context: DialogueContext): Promise<string>;
   updateBiography(context: BiographyUpdateContext): Promise<BiographyUpdate | null>;
+  updateRelationship(context: RelationshipUpdateContext): Promise<RelationshipUpdate | null>;
 }
 ```
 
@@ -96,12 +98,12 @@ Every provider implements this interface. The factory reads `AI_PROVIDER` from `
 
 ### Providers
 
-| Provider | Model | Notes |
-|----------|-------|-------|
-| `claude` | Claude Opus / Sonnet | Best roleplay quality in testing. Stays in character well. |
-| `openai` | GPT-4o / GPT-4o-mini | Good quality, fast responses with mini. |
-| `ollama` | Llama 3.2 (local) | Free, runs locally, no API key needed. Quality varies by model size. |
-| `placeholder` | N/A | Template responses based on personality traits. No AI needed. Good for testing UI/game mechanics. |
+| Provider      | Model                | Notes                                                                |
+|---------------|----------------------|----------------------------------------------------------------------|
+| `claude`      | Claude Opus / Sonnet | Best roleplay quality in testing. Stays in character well.           |
+| `openai`      | GPT-4o / GPT-4o-mini | Good quality, fast responses with mini.                              |
+| `ollama`      | Llama 3.2 (local)    | Free, runs locally, no API key needed. Quality varies by model size. |
+| `placeholder` | N/A                  | Template personality traits. No AI needed. Good for testing.         |
 
 ### How dialogue works
 
@@ -138,20 +140,25 @@ ai-village/
 │   ├── .env                       — AI provider config + API keys
 │   ├── package.json
 │   ├── tsconfig.json
-│   ├── data/                      — auto-created runtime data
-│   │   ├── npcs.json              — NPC state (bios evolve here)
+│   ├── data-seed/
+│   │   └── default-npcs.json      — default NPC state (bios, traits, relationships)
+│   ├── data/                      — auto-created runtime data (gitignored)
+│   │   ├── npcs.json              — live NPC state (bios evolve here)
 │   │   └── conversations.json     — full message history
 │   └── src/
 │       ├── index.ts               — Express server (port 3001)
 │       ├── types.ts               — Character, Message, Biography, PersonalityTrait
 │       ├── data/
-│       │   └── store.ts           — GameStore (Map + JSON persistence)
+│       │   └── store.ts           — GameStore (Map + JSON persistence, seeds from data-seed/)
 │       ├── routes/
-│       │   └── npcs.ts            — all NPC endpoints + bio update trigger
+│       │   └── npcs.ts            — all NPC endpoints + bio/relationship update trigger
 │       └── services/
 │           ├── dialogue.ts        — personality-aware template responses
 │           └── ai/
-│               ├── provider.ts    — AIProvider interface
+│               ├── provider.ts    — AIProvider interface + context types
+│               ├── prompts.ts     — shared system prompt builders
+│               ├── parsers.ts     — shared response parsers
+│               ├── retry.ts       — shared retry logic
 │               ├── claude.ts      — Anthropic SDK implementation
 │               ├── openai.ts      — OpenAI SDK implementation
 │               ├── ollama.ts      — Ollama REST implementation
@@ -285,7 +292,10 @@ npm run dev
 - ✅ Message sending/receiving with backend
 - ✅ AI provider layer (Claude + OpenAI + Ollama + placeholder)
 - ✅ Biography evolution system
+- ✅ Relationship tracking + AI-driven relationship updates
 - ✅ Full integration (live dialogue, bio viewer)
+- ✅ Provider refactor — shared prompts, parsers, and retry logic across all providers
+- ✅ data-seed system — default NPC state seeded from `data-seed/`, runtime data gitignored
 
 ### Planned
 

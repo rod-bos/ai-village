@@ -1,11 +1,22 @@
-import { AIProvider, DialogueContext, BiographyUpdateContext, BiographyUpdate } from './provider';
 import {
-  GenericMessage,
+  AIProvider,
+  DialogueContext,
+  BiographyUpdateContext,
+  BiographyUpdate,
+  RelationshipUpdateContext,
+  RelationshipUpdate,
+} from './provider';
+import {
   buildDialogueSystemPrompt,
   buildDialogueMessages,
   BIO_UPDATE_SYSTEM_PROMPT,
   buildBioUpdateUserPrompt,
+  RELATIONSHIP_UPDATE_SYSTEM_PROMPT,
+  buildRelationshipUpdateUserPrompt,
+  GenericMessage,
 } from './prompts';
+import { parseRelationshipResponse, parseBioResponse } from './parsers';
+import { withRetry } from './retry';
 
 interface OllamaChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -37,7 +48,7 @@ export class OllamaProvider implements AIProvider {
     const systemPrompt = buildDialogueSystemPrompt(npc);
     const genericMessages = buildDialogueMessages(conversationHistory, playerMessage);
     const ollamaMessages = this.toOllamaMessages(systemPrompt, genericMessages);
-    const response = await this.callWithRetry(ollamaMessages);
+    const response = await this.call(ollamaMessages);
     return response || '*says nothing*';
   }
 
@@ -46,22 +57,81 @@ export class OllamaProvider implements AIProvider {
     const userPrompt = buildBioUpdateUserPrompt(npc, recentMessages);
 
     try {
-      const messages: OllamaChatMessage[] = [
+      const result = await this.call([
         { role: 'system', content: BIO_UPDATE_SYSTEM_PROMPT },
         { role: 'user', content: userPrompt },
-      ];
-      const result = await this.callWithRetry(messages);
-      if (!result || result.trim() === 'NO_UPDATE') return null;
-      return { newBio: result.trim() };
+      ]);
+      const newBio = parseBioResponse(result);
+      return newBio ? { newBio } : null;
     } catch (err) {
       console.error('Ollama bio update error:', err);
       return null;
     }
   }
 
+  async updateRelationship(context: RelationshipUpdateContext): Promise<RelationshipUpdate | null> {
+    const { npc, currentRelationship, recentMessages } = context;
+    const userPrompt = buildRelationshipUpdateUserPrompt(npc, currentRelationship, recentMessages);
+
+    try {
+      const result = await this.call([
+        { role: 'system', content: RELATIONSHIP_UPDATE_SYSTEM_PROMPT },
+        { role: 'user', content: userPrompt },
+      ]);
+      return parseRelationshipResponse(result);
+    } catch (err) {
+      console.error('Ollama relationship update error:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Call Ollama API with retry. Returns extracted text.
+   */
+  private async call(messages: OllamaChatMessage[]): Promise<string> {
+    const response = await withRetry(
+      async () => {
+        const res = await fetch(`${this.baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: this.model,
+            messages,
+            stream: false,
+            options: {
+              num_predict: 200,
+              temperature: 0.8,
+            },
+          }),
+        });
+
+        if (!res.ok) {
+          const errorText = await res.text();
+          throw new Error(`Ollama HTTP ${res.status}: ${errorText}`);
+        }
+
+        return (await res.json()) as OllamaChatResponse;
+      },
+      {
+        maxRetries: this.maxRetries,
+        backoff: 'linear',
+        label: 'Ollama',
+        isRetryable: (err) => {
+          if (err.cause?.code === 'ECONNREFUSED') {
+            console.error(`   ❌ Cannot connect to Ollama at ${this.baseUrl} — is it running?`);
+            return false;
+          }
+          return true;
+        },
+      },
+    );
+
+    return response.message.content.trim();
+  }
+
   /**
    * Convert generic messages to Ollama format.
-   * Ollama accepts system + user/assistant — same shape, direct mapping.
+   * Ollama accepts system + user/assistant — direct mapping.
    */
   private toOllamaMessages(
     systemPrompt: string,
@@ -77,50 +147,5 @@ export class OllamaProvider implements AIProvider {
     });
 
     return result;
-  }
-
-  private async callWithRetry(messages: OllamaChatMessage[]): Promise<string> {
-    let lastError: unknown;
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
-      try {
-        if (attempt > 0) {
-          const delay = 1000 * attempt;
-          console.log(`   ⏳ Retry ${attempt}/${this.maxRetries} in ${delay}ms...`);
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        }
-        const res = await fetch(`${this.baseUrl}/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: this.model,
-            messages,
-            stream: false,
-            options: {
-              num_predict: 200,
-              temperature: 0.8,
-            },
-          }),
-        });
-        if (!res.ok) {
-          const errorText = await res.text();
-          throw new Error(`Ollama HTTP ${res.status}: ${errorText}`);
-        }
-        const data = (await res.json()) as OllamaChatResponse;
-        if (attempt > 0) console.log(`   ✅ Succeeded on retry ${attempt}`);
-        return data.message.content.trim();
-      } catch (err: any) {
-        lastError = err;
-        if (err.cause?.code === 'ECONNREFUSED') {
-          console.error(`   ❌ Cannot connect to Ollama at ${this.baseUrl} — is it running?`);
-          throw err;
-        }
-        if (attempt === this.maxRetries) {
-          console.error(`   ❌ Ollama failed after ${this.maxRetries + 1} attempts`);
-          throw err;
-        }
-        console.warn(`   ⚠️ Ollama error (attempt ${attempt + 1}/${this.maxRetries + 1}):`, err.message);
-      }
-    }
-    throw lastError;
   }
 }

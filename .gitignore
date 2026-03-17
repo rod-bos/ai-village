@@ -56,7 +56,9 @@ logs
 Thumbs.db
 
 # --- Game Content ---
-# Ignore game assets if they are not part of the source control
+# Ignore runtime data storage in backend/data but keep seeds tracked
 backend/data/
+!backend/data-seed/
+backend/data-seed/*
 conversations.json
 npcs.json

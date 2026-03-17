@@ -1,12 +1,23 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { AIProvider, DialogueContext, BiographyUpdateContext, BiographyUpdate } from './provider';
 import {
-  GenericMessage,
+  AIProvider,
+  DialogueContext,
+  BiographyUpdateContext,
+  BiographyUpdate,
+  RelationshipUpdateContext,
+  RelationshipUpdate,
+} from './provider';
+import {
   buildDialogueSystemPrompt,
   buildDialogueMessages,
   BIO_UPDATE_SYSTEM_PROMPT,
   buildBioUpdateUserPrompt,
+  RELATIONSHIP_UPDATE_SYSTEM_PROMPT,
+  buildRelationshipUpdateUserPrompt,
+  GenericMessage,
 } from './prompts';
+import { parseRelationshipResponse, parseBioResponse } from './parsers';
+import { withRetry } from './retry';
 
 export class ClaudeProvider implements AIProvider {
   private client: Anthropic;
@@ -27,9 +38,8 @@ export class ClaudeProvider implements AIProvider {
     const systemPrompt = buildDialogueSystemPrompt(npc);
     const genericMessages = buildDialogueMessages(conversationHistory, playerMessage);
     const claudeMessages = this.toClaudeMessages(genericMessages);
-    const response = await this.callWithRetry(systemPrompt, claudeMessages, 200);
-    const textBlock = response.content.find((block) => block.type === 'text');
-    return textBlock ? textBlock.text.trim() : '*says nothing*';
+    const response = await this.call(systemPrompt, claudeMessages, 200);
+    return response || '*says nothing*';
   }
 
   async updateBiography(context: BiographyUpdateContext): Promise<BiographyUpdate | null> {
@@ -37,31 +47,76 @@ export class ClaudeProvider implements AIProvider {
     const userPrompt = buildBioUpdateUserPrompt(npc, recentMessages);
 
     try {
-      const response = await this.callWithRetry(
+      const result = await this.call(
         BIO_UPDATE_SYSTEM_PROMPT,
         [{ role: 'user', content: userPrompt }],
         300,
       );
-      const textBlock = response.content.find((block) => block.type === 'text');
-      const result = textBlock?.text.trim() || 'NO_UPDATE';
-      if (result === 'NO_UPDATE') return null;
-      return { newBio: result };
+      const newBio = parseBioResponse(result);
+      return newBio ? { newBio } : null;
     } catch (err) {
       console.error('Claude bio update error:', err);
       return null;
     }
   }
 
+  async updateRelationship(context: RelationshipUpdateContext): Promise<RelationshipUpdate | null> {
+    const { npc, currentRelationship, recentMessages } = context;
+    const userPrompt = buildRelationshipUpdateUserPrompt(npc, currentRelationship, recentMessages);
+
+    try {
+      const result = await this.call(
+        RELATIONSHIP_UPDATE_SYSTEM_PROMPT,
+        [{ role: 'user', content: userPrompt }],
+        200,
+      );
+      return parseRelationshipResponse(result);
+    } catch (err) {
+      console.error('Claude relationship update error:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Call Claude API with retry. Returns extracted text.
+   */
+  private async call(
+    systemPrompt: string,
+    messages: Anthropic.MessageParam[],
+    maxTokens: number,
+  ): Promise<string> {
+    const response = await withRetry(
+      () =>
+        this.client.messages.create({
+          model: this.model,
+          max_tokens: maxTokens,
+          system: systemPrompt,
+          messages,
+        }),
+      {
+        maxRetries: this.maxRetries,
+        backoff: 'exponential',
+        label: 'Claude',
+        isRetryable: (err) => {
+          const status = err?.status;
+          return status === 429 || status === 529 || status === 500 || status === 503;
+        },
+      },
+    );
+
+    const textBlock = response.content.find((block) => block.type === 'text');
+    return textBlock ? textBlock.text.trim() : '';
+  }
+
   /**
    * Convert generic messages to Claude format.
-   * Claude requires alternating user/assistant roles — merge consecutive same-role messages.
-   * Claude also requires the first message to be 'user'.
+   * Claude requires alternating user/assistant roles and first message must be 'user'.
    */
   private toClaudeMessages(messages: GenericMessage[]): Anthropic.MessageParam[] {
     const result: Anthropic.MessageParam[] = [];
 
     messages.forEach((msg) => {
-      if (msg.role === 'system') return; // system is handled separately by Claude
+      if (msg.role === 'system') return;
       const role: 'user' | 'assistant' = msg.role === 'user' ? 'user' : 'assistant';
       const last = result[result.length - 1];
 
@@ -72,52 +127,10 @@ export class ClaudeProvider implements AIProvider {
       }
     });
 
-    // Claude requires first message to be 'user'
     if (result.length > 0 && result[0].role === 'assistant') {
       result.unshift({ role: 'user', content: '*approaches*' });
     }
 
     return result;
-  }
-
-  private async callWithRetry(
-    systemPrompt: string,
-    messages: Anthropic.MessageParam[],
-    maxTokens: number,
-  ): Promise<Anthropic.Message> {
-    let lastError: unknown;
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
-      try {
-        if (attempt > 0) {
-          const delay = Math.min(1000 * Math.pow(2, attempt - 1), 10000);
-          const jitter = Math.random() * 500;
-          const totalDelay = delay + jitter;
-          console.log(`   ⏳ Retry ${attempt}/${this.maxRetries} in ${Math.round(totalDelay)}ms...`);
-          await this.sleep(totalDelay);
-        }
-        const response = await this.client.messages.create({
-          model: this.model,
-          max_tokens: maxTokens,
-          system: systemPrompt,
-          messages,
-        });
-        if (attempt > 0) console.log(`   ✅ Succeeded on retry ${attempt}`);
-        return response;
-      } catch (err: any) {
-        lastError = err;
-        const status = err?.status;
-        const isRetryable = status === 429 || status === 529 || status === 500 || status === 503;
-        if (!isRetryable || attempt === this.maxRetries) {
-          console.error(`   ❌ Claude API failed (status ${status}), no more retries`);
-          throw err;
-        }
-        console.warn(`   ⚠️ Claude API returned ${status} (attempt ${attempt + 1}/${this.maxRetries + 1})`);
-      }
-    }
-    throw lastError;
-  }
-
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }

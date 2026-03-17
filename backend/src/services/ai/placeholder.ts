@@ -1,4 +1,11 @@
-import { AIProvider, DialogueContext, BiographyUpdateContext, BiographyUpdate } from './provider';
+import {
+  AIProvider,
+  DialogueContext,
+  BiographyUpdateContext,
+  BiographyUpdate,
+  RelationshipUpdateContext,
+  RelationshipUpdate,
+} from './provider';
 import { generatePlaceholderResponse } from '../dialogue';
 
 export class PlaceholderProvider implements AIProvider {
@@ -11,7 +18,10 @@ export class PlaceholderProvider implements AIProvider {
   }
 
   async updateBiography(_context: BiographyUpdateContext): Promise<BiographyUpdate | null> {
-    // Placeholder provider doesn't update bios
+    return null;
+  }
+
+  async updateRelationship(_context: RelationshipUpdateContext): Promise<RelationshipUpdate | null> {
     return null;
   }
 }

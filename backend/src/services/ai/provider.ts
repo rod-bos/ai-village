@@ -1,4 +1,4 @@
-import { Character, Message } from '../../types';
+import { Character, Message, NpcRelationship } from '../../types';
 
 export interface DialogueContext {
   npc: Character;
@@ -15,15 +15,19 @@ export interface BiographyUpdate {
   newBio: string;
 }
 
-export interface AIProvider {
-  /**
-   * Generate an NPC dialogue response to the player's message.
-   */
-  generateDialogue(context: DialogueContext): Promise<string>;
+export interface RelationshipUpdateContext {
+  npc: Character;
+  currentRelationship: NpcRelationship;
+  recentMessages: Message[];
+}
 
-  /**
-   * Update an NPC's biography based on recent interactions.
-   * Returns null if no meaningful update is needed.
-   */
+export interface RelationshipUpdate {
+  description: string;
+  trustChange: number;
+}
+
+export interface AIProvider {
+  generateDialogue(context: DialogueContext): Promise<string>;
   updateBiography(context: BiographyUpdateContext): Promise<BiographyUpdate | null>;
+  updateRelationship(context: RelationshipUpdateContext): Promise<RelationshipUpdate | null>;
 }

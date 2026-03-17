@@ -1,12 +1,23 @@
 import OpenAI from 'openai';
-import { AIProvider, DialogueContext, BiographyUpdateContext, BiographyUpdate } from './provider';
 import {
-  GenericMessage,
+  AIProvider,
+  DialogueContext,
+  BiographyUpdateContext,
+  BiographyUpdate,
+  RelationshipUpdateContext,
+  RelationshipUpdate,
+} from './provider';
+import {
   buildDialogueSystemPrompt,
   buildDialogueMessages,
   BIO_UPDATE_SYSTEM_PROMPT,
   buildBioUpdateUserPrompt,
+  RELATIONSHIP_UPDATE_SYSTEM_PROMPT,
+  buildRelationshipUpdateUserPrompt,
+  GenericMessage,
 } from './prompts';
+import { parseRelationshipResponse, parseBioResponse } from './parsers';
+import { withRetry } from './retry';
 
 export class OpenAIProvider implements AIProvider {
   private client: OpenAI;
@@ -25,7 +36,7 @@ export class OpenAIProvider implements AIProvider {
     const systemPrompt = buildDialogueSystemPrompt(npc);
     const genericMessages = buildDialogueMessages(conversationHistory, playerMessage);
     const openaiMessages = this.toOpenAIMessages(systemPrompt, genericMessages);
-    const response = await this.callWithRetry(openaiMessages, 200);
+    const response = await this.call(openaiMessages, 200);
     return response || '*says nothing*';
   }
 
@@ -34,22 +45,71 @@ export class OpenAIProvider implements AIProvider {
     const userPrompt = buildBioUpdateUserPrompt(npc, recentMessages);
 
     try {
-      const messages: OpenAI.ChatCompletionMessageParam[] = [
-        { role: 'system', content: BIO_UPDATE_SYSTEM_PROMPT },
-        { role: 'user', content: userPrompt },
-      ];
-      const result = await this.callWithRetry(messages, 300);
-      if (!result || result.trim() === 'NO_UPDATE') return null;
-      return { newBio: result.trim() };
+      const result = await this.call(
+        [
+          { role: 'system', content: BIO_UPDATE_SYSTEM_PROMPT },
+          { role: 'user', content: userPrompt },
+        ],
+        300,
+      );
+      const newBio = parseBioResponse(result);
+      return newBio ? { newBio } : null;
     } catch (err) {
       console.error('OpenAI bio update error:', err);
       return null;
     }
   }
 
+  async updateRelationship(context: RelationshipUpdateContext): Promise<RelationshipUpdate | null> {
+    const { npc, currentRelationship, recentMessages } = context;
+    const userPrompt = buildRelationshipUpdateUserPrompt(npc, currentRelationship, recentMessages);
+
+    try {
+      const result = await this.call(
+        [
+          { role: 'system', content: RELATIONSHIP_UPDATE_SYSTEM_PROMPT },
+          { role: 'user', content: userPrompt },
+        ],
+        200,
+      );
+      return parseRelationshipResponse(result);
+    } catch (err) {
+      console.error('OpenAI relationship update error:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Call OpenAI API with retry. Returns extracted text.
+   */
+  private async call(
+    messages: OpenAI.ChatCompletionMessageParam[],
+    maxTokens: number,
+  ): Promise<string> {
+    const response = await withRetry(
+      () =>
+        this.client.chat.completions.create({
+          model: this.model,
+          max_tokens: maxTokens,
+          messages,
+        }),
+      {
+        maxRetries: this.maxRetries,
+        backoff: 'exponential',
+        label: 'OpenAI',
+        isRetryable: (err) => {
+          const status = err?.status;
+          return status === 429 || status === 500 || status === 503;
+        },
+      },
+    );
+
+    return response.choices[0]?.message?.content?.trim() || '';
+  }
+
   /**
    * Convert generic messages to OpenAI format.
-   * OpenAI accepts system + user/assistant in sequence (no merging needed).
+   * OpenAI accepts system + user/assistant in sequence.
    */
   private toOpenAIMessages(
     systemPrompt: string,
@@ -68,40 +128,5 @@ export class OpenAIProvider implements AIProvider {
     });
 
     return result;
-  }
-
-  private async callWithRetry(
-    messages: OpenAI.ChatCompletionMessageParam[],
-    maxTokens: number,
-  ): Promise<string> {
-    let lastError: unknown;
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
-      try {
-        if (attempt > 0) {
-          const delay = Math.min(1000 * Math.pow(2, attempt - 1), 10000);
-          const jitter = Math.random() * 500;
-          const totalDelay = delay + jitter;
-          console.log(`   ⏳ Retry ${attempt}/${this.maxRetries} in ${Math.round(totalDelay)}ms...`);
-          await new Promise((resolve) => setTimeout(resolve, totalDelay));
-        }
-        const response = await this.client.chat.completions.create({
-          model: this.model,
-          max_tokens: maxTokens,
-          messages,
-        });
-        if (attempt > 0) console.log(`   ✅ Succeeded on retry ${attempt}`);
-        return response.choices[0]?.message?.content?.trim() || '';
-      } catch (err: any) {
-        lastError = err;
-        const status = err?.status;
-        const isRetryable = status === 429 || status === 500 || status === 503;
-        if (!isRetryable || attempt === this.maxRetries) {
-          console.error(`   ❌ OpenAI API failed (status ${status}), no more retries`);
-          throw err;
-        }
-        console.warn(`   ⚠️ OpenAI API returned ${status} (attempt ${attempt + 1}/${this.maxRetries + 1})`);
-      }
-    }
-    throw lastError;
   }
 }
